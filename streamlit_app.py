@@ -1,20 +1,22 @@
+import joblib
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 import seaborn as sns
 import streamlit as st
-from sklearn.model_selection import train_test_split, GridSearchCV, cross_val_score
-from sklearn.preprocessing import StandardScaler
 from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import Lasso, LinearRegression, Ridge
 from sklearn.metrics import mean_squared_error, r2_score
-from sklearn.linear_model import LinearRegression, Lasso, Ridge
+from sklearn.model_selection import GridSearchCV, cross_val_score, train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 from sklearn.tree import DecisionTreeRegressor
-from sklearn.ensemble import RandomForestRegressor
 from xgboost import XGBRegressor
-from imblearn.pipeline import Pipeline
-import joblib
-import os
+
+from calorie_data import MODEL
+from calorie_data import load_data as read_data
 
 # Set page config
 st.set_page_config(page_title="Calories Burnt Prediction", layout="wide")
@@ -23,20 +25,19 @@ st.title("🔥 Calories Burnt Prediction Model")
 st.markdown("Predict the calories burnt during exercise using ML models")
 
 # Sidebar for navigation
-page = st.sidebar.radio("Select Page", ["Home", "Train Model", "Make Prediction", "Model Performance"])
+page = st.sidebar.radio(
+    "Select Page", ["Home", "Train Model", "Make Prediction", "Model Performance"]
+)
+
 
 # Function to load data
-@st.cache_data
 def load_data():
     try:
-        exercise = pd.read_csv("data/exercise.csv")
-        calories = pd.read_csv("data/calories.csv")
-        df = exercise.merge(calories, on="User_ID")
-        df = df.drop("User_ID", axis=1)
-        df["Gender"] = df["Gender"].map({"male": 0, "female": 1})
-        return df
-    except FileNotFoundError:
-        return None
+        return read_data()
+    except (OSError, ValueError) as exc:
+        st.error(str(exc))
+        st.stop()
+
 
 # Function to train all models
 @st.cache_resource
@@ -48,53 +49,48 @@ def train_models(df):
         X, y, test_size=0.2, random_state=42
     )
 
-    preprocessor = ColumnTransformer([
-        ("num", StandardScaler(), X.columns)
-    ])
+    preprocessor = ColumnTransformer([("num", StandardScaler(), X.columns)])
 
     model_grids = {
-        "Linear Regression": {
-            "model": LinearRegression(),
-            "params": {}
-        },
+        "Linear Regression": {"model": LinearRegression(), "params": {}},
         "Ridge": {
             "model": Ridge(),
-            "params": {"model__alpha": [0.01, 0.1, 1, 10, 100]}
+            "params": {"model__alpha": [0.01, 0.1, 1, 10, 100]},
         },
         "Lasso": {
             "model": Lasso(max_iter=10000),
-            "params": {"model__alpha": [0.001, 0.01, 0.1, 1]}
+            "params": {"model__alpha": [0.001, 0.01, 0.1, 1]},
         },
         "SVR": {
             "model": SVR(),
             "params": {
                 "model__C": [0.1, 1, 10],
                 "model__kernel": ["linear", "rbf"],
-                "model__gamma": ["scale", "auto"]
-            }
+                "model__gamma": ["scale", "auto"],
+            },
         },
         "Decision Tree": {
-            "model": DecisionTreeRegressor(),
+            "model": DecisionTreeRegressor(random_state=42),
             "params": {
                 "model__max_depth": [None, 5, 10, 20],
-                "model__min_samples_split": [2, 5, 10]
-            }
+                "model__min_samples_split": [2, 5, 10],
+            },
         },
         "Random Forest": {
-            "model": RandomForestRegressor(),
+            "model": RandomForestRegressor(random_state=42),
             "params": {
                 "model__n_estimators": [100, 200],
-                "model__max_depth": [None, 10, 20]
-            }
+                "model__max_depth": [None, 10, 20],
+            },
         },
         "XGBoost": {
-            "model": XGBRegressor(),
+            "model": XGBRegressor(random_state=42),
             "params": {
                 "model__n_estimators": [100, 200],
                 "model__learning_rate": [0.01, 0.1],
-                "model__max_depth": [3, 6, 10]
-            }
-        }
+                "model__max_depth": [3, 6, 10],
+            },
+        },
     }
 
     results = {}
@@ -106,18 +102,11 @@ def train_models(df):
     for idx, (name, config) in enumerate(model_grids.items()):
         status_text.text(f"Training {name}...")
 
-        pipeline = Pipeline([
-            ("preprocessing", preprocessor),
-            ("model", config["model"])
-        ])
-
-        grid = GridSearchCV(
-            pipeline,
-            config["params"],
-            cv=5,
-            scoring="r2",
-            n_jobs=-1
+        pipeline = Pipeline(
+            [("preprocessing", preprocessor), ("model", config["model"])]
         )
+
+        grid = GridSearchCV(pipeline, config["params"], cv=5, scoring="r2", n_jobs=-1)
 
         grid.fit(X_train, y_train)
 
@@ -125,10 +114,11 @@ def train_models(df):
         preds = best_model.predict(X_test)
 
         results[name] = {
+            "CV R2": grid.best_score_,
             "Best R2": r2_score(y_test, preds),
             "MSE": mean_squared_error(y_test, preds),
             "RMSE": np.sqrt(mean_squared_error(y_test, preds)),
-            "Best Params": grid.best_params_
+            "Best Params": grid.best_params_,
         }
 
         best_models[name] = best_model
@@ -138,13 +128,14 @@ def train_models(df):
     progress_bar.empty()
 
     results_df = pd.DataFrame(results).T
-    best_model_name = results_df["Best R2"].idxmax()
+    best_model_name = results_df["CV R2"].astype(float).idxmax()
     final_model = best_models[best_model_name]
 
     # Save model
-    joblib.dump(final_model, "best_model.pkl")
+    joblib.dump(final_model, MODEL)
 
     return results_df, best_models, final_model, best_model_name, X_test, y_test, X
+
 
 # Home Page
 if page == "Home":
@@ -168,7 +159,7 @@ if page == "Home":
         st.subheader("Data Distribution")
         fig, axes = plt.subplots(1, 2, figsize=(12, 4))
 
-        axes[0].hist(df["Calories"], bins=30, edgecolor='black', color='skyblue')
+        axes[0].hist(df["Calories"], bins=30, edgecolor="black", color="skyblue")
         axes[0].set_title("Calories Distribution")
         axes[0].set_xlabel("Calories")
         axes[0].set_ylabel("Frequency")
@@ -187,7 +178,9 @@ elif page == "Train Model":
     df = load_data()
     if df is not None:
         if st.button("🚀 Start Training", key="train_btn"):
-            results_df, best_models, final_model, best_model_name, X_test, y_test, X = train_models(df)
+            results_df, best_models, final_model, best_model_name, X_test, y_test, X = (
+                train_models(df)
+            )
 
             st.success("✅ Training completed!")
 
@@ -200,7 +193,9 @@ elif page == "Train Model":
 
             # Visualize comparison
             fig, ax = plt.subplots(figsize=(10, 5))
-            results_df["Best R2"].sort_values(ascending=False).plot(kind="bar", ax=ax, color='steelblue')
+            results_df["Best R2"].sort_values(ascending=False).plot(
+                kind="bar", ax=ax, color="steelblue"
+            )
             ax.set_title("Model Comparison - R² Scores")
             ax.set_ylabel("R² Score")
             ax.set_xlabel("Model")
@@ -214,8 +209,8 @@ elif page == "Make Prediction":
     st.header("Predict Calories Burnt")
 
     # Check if model exists
-    if os.path.exists("best_model.pkl"):
-        model = joblib.load("best_model.pkl")
+    if MODEL.is_file():
+        model = joblib.load(MODEL)
 
         st.subheader("Enter Exercise Parameters")
 
@@ -235,15 +230,17 @@ elif page == "Make Prediction":
         # Prepare data for prediction
         gender_encoded = 0 if gender == "Male" else 1
 
-        new_data = pd.DataFrame({
-            "Gender": [gender_encoded],
-            "Age": [age],
-            "Height": [height],
-            "Weight": [weight],
-            "Duration": [duration],
-            "Heart_Rate": [heart_rate],
-            "Body_Temp": [body_temp]
-        })
+        new_data = pd.DataFrame(
+            {
+                "Gender": [gender_encoded],
+                "Age": [age],
+                "Height": [height],
+                "Weight": [weight],
+                "Duration": [duration],
+                "Heart_Rate": [heart_rate],
+                "Body_Temp": [body_temp],
+            }
+        )
 
         if st.button("🔮 Predict Calories"):
             prediction = model.predict(new_data)[0]
@@ -257,15 +254,17 @@ elif page == "Make Prediction":
             with col2:
                 st.info(f"💓 Heart Rate: {heart_rate} bpm")
     else:
-        st.warning("⚠️ Model not found. Please train the model first on the 'Train Model' page.")
+        st.warning(
+            "⚠️ Model not found. Please train the model first on the 'Train Model' page."
+        )
 
 # Model Performance Page
 elif page == "Model Performance":
     st.header("Detailed Model Performance")
 
     df = load_data()
-    if df is not None and os.path.exists("best_model.pkl"):
-        model = joblib.load("best_model.pkl")
+    if df is not None and MODEL.is_file():
+        model = joblib.load(MODEL)
         X = df.drop("Calories", axis=1)
         y = df["Calories"]
 
@@ -287,7 +286,9 @@ elif page == "Model Performance":
         fig, axes = plt.subplots(1, 2, figsize=(12, 4))
 
         axes[0].scatter(y_test, preds, alpha=0.6)
-        axes[0].plot([y_test.min(), y_test.max()], [y_test.min(), y_test.max()], 'r--', lw=2)
+        axes[0].plot(
+            [y_test.min(), y_test.max()], [y_test.min(), y_test.max()], "r--", lw=2
+        )
         axes[0].set_xlabel("Actual Calories")
         axes[0].set_ylabel("Predicted Calories")
         axes[0].set_title("Actual vs Predicted")
