@@ -1,0 +1,22 @@
+name: Calorie regression
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  calories:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest pytest-cov black==26.12.0 flake8==7.5.0 isort==9.0.2
+      - run: pip check
+      - run: python -m flake8 . --select=E9,F --statistics
+      - run: python -m black --check .
+      - run: python -m isort --profile black --check-only .
+      - run: python -m py_compile streamlit_app.py
+      - run: python -m pytest tests -q --cov=. --cov-report=term
